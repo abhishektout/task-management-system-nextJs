@@ -3,55 +3,65 @@ import { addDays, startOfToday } from "date-fns";
 
 export const getEmployeeDashboardData = async (userId) => {
     try {
-        // 1. Count tasks grouped by status
-        const [todoCount, workingOnCount, doneCount] = await Promise.all([
-            prisma.task.count({
-                where: { assignedToId: userId, status: "TODO" },
-            }),
-            prisma.task.count({
-                where: { assignedToId: userId, status: "WORKING_ON" },
-            }),
-            prisma.task.count({
-                where: { assignedToId: userId, status: "DONE" },
-            }),
-        ]);
+        // 1. Count tasks grouped by status (single query)
+        const statusCounts = await prisma.task.groupBy({
+            by: ["status"],
+            where: { assignedToId: userId },
+            _count: {
+                status: true,
+            },
+        });
+
+        const countsByStatus = statusCounts.reduce((acc, item) => {
+            acc[item.status] = item._count.status;
+            return acc;
+        }, {});
+
+        const todoCount = countsByStatus.TODO || 0;
+        const workingOnCount = countsByStatus.WORKING_ON || 0;
+        const doneCount = countsByStatus.DONE || 0;
 
         const totalTasks = todoCount + workingOnCount + doneCount;
         const completionRate = totalTasks > 0 ? Math.round((doneCount / totalTasks) * 100) : 0;
 
-        // 2. Urgent tasks (excluding DONE)
-        const urgentTasks = await prisma.task.findMany({
-            where: {
-                assignedToId: userId,
-                priority: "URGENT",
-                status: { not: "DONE" },
-            },
-            select: {
-                id: true,
-                title: true,
-                dueDate: true,
-            },
-        });
-
-        // 3. Upcoming deadlines (within 7 days)
-        const upcomingDeadlines = await prisma.task.findMany({
-            where: {
-                assignedToId: userId,
-                dueDate: {
-                    gte: startOfToday(),
-                    lte: addDays(new Date(), 7),
+        // 2 & 3. Fetch summary lists in parallel
+        const [urgentTasks, upcomingDeadlines] = await Promise.all([
+            prisma.task.findMany({
+                where: {
+                    assignedToId: userId,
+                    priority: "URGENT",
+                    status: { not: "DONE" },
                 },
-                status: { not: "DONE" },
-            },
-            orderBy: {
-                dueDate: "asc",
-            },
-            select: {
-                id: true,
-                title: true,
-                dueDate: true,
-            },
-        });
+                orderBy: {
+                    dueDate: "asc",
+                },
+                take: 5,
+                select: {
+                    id: true,
+                    title: true,
+                    dueDate: true,
+                },
+            }),
+            prisma.task.findMany({
+                where: {
+                    assignedToId: userId,
+                    dueDate: {
+                        gte: startOfToday(),
+                        lte: addDays(new Date(), 7),
+                    },
+                    status: { not: "DONE" },
+                },
+                orderBy: {
+                    dueDate: "asc",
+                },
+                take: 5,
+                select: {
+                    id: true,
+                    title: true,
+                    dueDate: true,
+                },
+            }),
+        ]);
       
         return {
             data: {
